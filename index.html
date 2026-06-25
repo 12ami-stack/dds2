@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>回転攻撃・精密射撃モード</title>
+  <style>
+    body { background: #111; color: #eee; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; overflow: hidden; }
+    canvas { background: #000; border: 1px solid #555; cursor: crosshair; }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="600" height="600"></canvas>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+    
+    let stage = 1;
+    let blocks = [];
+    const fieldRadius = 250;
+    const paddleWidthAngle = Math.PI / 16;
+    
+    let paddleAngle = 0;
+    let lastAngle = 0;
+    let rotationCount = 0;
+    let isLocked = false;
+    let releaseVelocity = 0;
+
+    let ballT = 0.5;
+    let baseBallVel = 0.0075;
+    let ballVel = baseBallVel;
+    
+    let isPressing = false;
+    let pressStartTime = 0;
+    let chargeRatio = 0; 
+    let isAccelerating = false;
+    let canCharge = true;
+    let returnToNormalCount = 0;
+    let lastBallT = 0.5;
+
+    function initStage() {
+      blocks = [];
+      const count = 32;
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2;
+        let hp = (stage === 1) ? 0 : (stage === 2) ? 1 : (stage === 3) ? 2 : 0;
+        let color = stage === 1 ? "#4af" : stage === 2 ? "#4f4" : stage === 3 ? "#f44" : `hsl(${stage * 30}, 70%, 50%)`;
+        blocks.push({ x: cx + Math.cos(angle) * 220, y: cy + Math.sin(angle) * 220, hp, color, alive: true });
+      }
+    }
+
+    window.addEventListener("mousedown", () => { if (canCharge) { isPressing = true; pressStartTime = Date.now(); } });
+    window.addEventListener("mouseup", () => { 
+        isPressing = false; 
+        chargeRatio = 0; 
+        // 離した瞬間に回転が戻る（時間は半分）
+        if (isLocked) {
+            isLocked = false;
+            rotationCount = 0;
+            releaseVelocity = 0;
+        }
+    });
+
+    window.addEventListener("mousemove", e => {
+      const rect = canvas.getBoundingClientRect();
+      const newAngle = Math.atan2(e.clientY - rect.top - cy, e.clientX - rect.left - cx);
+      
+      let diff = newAngle - lastAngle;
+      if (diff > Math.PI) diff -= Math.PI * 2;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+
+      // 2回転(4π)で厳密にロック
+      const maxRotation = Math.PI * 4; 
+      
+      if (!isLocked) {
+        rotationCount += diff;
+        if (Math.abs(rotationCount) >= maxRotation) {
+          isLocked = true;
+          rotationCount = maxRotation * Math.sign(rotationCount);
+        }
+        paddleAngle += diff;
+      } else {
+        // ロック時：逆方向に動かすと解放（素早く戻る）
+        if (Math.sign(diff) !== Math.sign(rotationCount)) {
+          releaseVelocity = rotationCount / 4; // 解放速度を上げる
+          isLocked = false;
+          rotationCount = 0;
+        }
+      }
+      
+      paddleAngle += releaseVelocity;
+      releaseVelocity *= 0.7; // 時間半分にするため減衰を早める
+      lastAngle = newAngle;
+    });
+
+    function update() {
+      if (isPressing && canCharge) {
+        chargeRatio = Math.min((Date.now() - pressStartTime) / 2000, 1.0);
+        if (chargeRatio >= 1.0) { isAccelerating = true; canCharge = false; ballVel = baseBallVel * 2; returnToNormalCount = 2; chargeRatio = 0; }
+      }
+      if (isAccelerating) {
+        if ((lastBallT < 0.5 && ballT >= 0.5) || (lastBallT > 0.5 && ballT <= 0.5)) {
+          returnToNormalCount -= 0.5;
+          if (returnToNormalCount <= 0) { isAccelerating = false; ballVel = baseBallVel; }
+        }
+      } else { canCharge = true; }
+      lastBallT = ballT;
+
+      ballT += ballVel;
+      if (ballT <= 0 || ballT >= 1) { ballVel = -ballVel; ballT = Math.max(0, Math.min(1, ballT)); }
+      
+      const t = ballT * 2 - 1;
+      const ballX = cx + Math.cos(paddleAngle) * (t * fieldRadius);
+      const ballY = cy + Math.sin(paddleAngle) * (t * fieldRadius);
+
+      for (let b of blocks) {
+        if (!b.alive) continue;
+        if (Math.hypot(ballX - b.x, b.y - cy - (ballY - cy)) < 20) {
+          b.hp--;
+          ballVel = -ballVel;
+          if (b.hp < 0) b.alive = false;
+          else b.color = b.hp === 1 ? "#4f4" : "#4af";
+          if (!blocks.find(b => b.alive)) { stage++; initStage(); }
+          break;
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, 600, 600);
+      ctx.strokeStyle = "#444";
+      ctx.beginPath(); ctx.arc(cx, cy, fieldRadius, 0, Math.PI * 2); ctx.stroke();
+      blocks.forEach(b => { if (b.alive) { ctx.fillStyle = b.color; ctx.fillRect(b.x-10, b.y-10, 20, 20); } });
+      
+      // ロック時は赤く、通常はオレンジ
+      ctx.strokeStyle = isLocked ? "#f00" : "#fa4";
+      ctx.lineWidth = 10;
+      [paddleAngle, paddleAngle + Math.PI].forEach(a => {
+        ctx.beginPath(); ctx.arc(cx, cy, fieldRadius + 10, a - paddleWidthAngle, a + paddleWidthAngle); ctx.stroke();
+      });
+
+      // ゲージ：半分に縮小(H: 60)、位置調整(Y: 580)
+      const gaugeX = 20, gaugeY = 580, gaugeW = 10, gaugeH = 60;
+      ctx.strokeStyle = "#555";
+      ctx.strokeRect(gaugeX, gaugeY - gaugeH, gaugeW, gaugeH);
+      ctx.fillStyle = isAccelerating ? "#f0f" : "#fa4";
+      ctx.fillRect(gaugeX, gaugeY - (gaugeH * chargeRatio), gaugeW, gaugeH * chargeRatio);
+
+      const t = ballT * 2 - 1;
+      ctx.fillStyle = isAccelerating ? "#f0f" : "#fff";
+      ctx.beginPath(); ctx.arc(cx + Math.cos(paddleAngle)*(t*fieldRadius), cy + Math.sin(paddleAngle)*(t*fieldRadius), 8, 0, Math.PI * 2); ctx.fill();
+      
+      update(); requestAnimationFrame(draw);
+    }
+    initStage();
+    draw();
+  </script>
+</body>
+</html>
